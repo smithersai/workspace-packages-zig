@@ -14,8 +14,8 @@
             .hash = "yaml-0.7.0-MIhruA_VDQBnECE0-KzPp0E373xmnhWPLLcqmgz98nbu",
         },
         .tinyglobby = .{
-            .url = "https://github.com/smithersai/tinyglobby-zig/archive/7bdd4dd873743fc9dc7d10f1620db2e5bf733f60.tar.gz",
-            .hash = "tinyglobby-0.1.0-obk33hpYAAAC-RZHe0X6CIiWyiiZj9K8uCJXa4jDTL19",
+            .url = "https://github.com/smithersai/tinyglobby-zig/archive/10b43bc2b277b46554313a21bf6ec23ff96ec8a0.tar.gz",
+            .hash = "tinyglobby-0.1.0-obk33oVnAACq__Esb5rY7zTF3ihbXFKZj5xFZyU4iPqH",
         },
     },
 }
