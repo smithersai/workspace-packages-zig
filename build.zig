@@ -33,4 +33,21 @@ pub fn build(b: *std.Build) void {
     smoke.addDirectoryArg(b.path("test/fixture"));
     smoke.expectStdOutEqual("{\"dir\":\"packages/core\",\"name\":\"@sample/core\"}\n");
     check.dependOn(&smoke.step);
+
+    const empty = b.addWriteFiles().getDirectory();
+    for ([_][]const u8{ "-h", "--help" }) |flag| {
+        const help = b.addRunArtifact(executable);
+        help.setCwd(empty);
+        help.addArg(flag);
+        help.expectStdOutMatch("usage: workspace-packages [--skip-symlinks] ROOT");
+        help.expectStdErrEqual("");
+        check.dependOn(&help.step);
+    }
+    const missing = b.addRunArtifact(executable);
+    missing.setCwd(empty);
+    missing.addArg("missing-root");
+    missing.expectExitCode(1);
+    missing.expectStdOutEqual("");
+    missing.expectStdErrEqual("workspace-packages: cannot open 'missing-root': directory does not exist\n");
+    check.dependOn(&missing.step);
 }
