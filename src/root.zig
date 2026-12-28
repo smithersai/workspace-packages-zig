@@ -264,3 +264,61 @@ test "allocation failures unwind the parser, glob walk and owned snapshot" {
     try put(tmp.dir, "packages/core/package.json", "{\"name\":\"core\"}");
     try t.checkAllAllocationFailures(t.allocator, inventoryWithAllocator, .{tmp.dir});
 }
+
+test "discovery propagates read failures after valid YAML and closes the file" {
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const input = "packages: ['.']";
+    try put(tmp.dir, yaml_file, input);
+    try put(tmp.dir, "package.json", "{\"name\":\"root\"}");
+
+    const File = std.Io.File;
+    const Fault = struct {
+        cause: File.ReadPositionalError,
+        failed: ?File.Handle = null,
+        closed: bool = false,
+
+        fn stat(_: ?*anyopaque, dir: Dir, path: Text, options: Dir.StatFileOptions) Dir.StatFileError!File.Stat {
+            return dir.statFile(t.io, path, options);
+        }
+
+        fn open(_: ?*anyopaque, dir: Dir, path: Text, options: Dir.OpenFileOptions) File.OpenError!File {
+            return dir.openFile(t.io, path, options);
+        }
+
+        fn read(ctx: ?*anyopaque, file: File, data: []const []u8, offset: u64) File.ReadPositionalError!usize {
+            if (offset < input.len) return file.readPositional(t.io, data, offset);
+            // Fail instead of reporting EOF after a complete, valid document.
+            const self: *@This() = @ptrCast(@alignCast(ctx.?));
+            self.failed = file.handle;
+            return self.cause;
+        }
+
+        fn close(ctx: ?*anyopaque, files: []const File) void {
+            const self: *@This() = @ptrCast(@alignCast(ctx.?));
+            for (files) |file| {
+                file.close(t.io);
+                if (self.failed == file.handle) self.closed = true;
+            }
+        }
+    };
+
+    var vtable = std.Io.failing.vtable.*;
+    vtable.dirStatFile = Fault.stat;
+    vtable.dirOpenFile = Fault.open;
+    vtable.fileReadPositional = Fault.read;
+    vtable.fileClose = Fault.close;
+    for ([_]struct { cause: File.ReadPositionalError, expected: Error }{
+        .{ .cause = error.Canceled, .expected = error.Canceled },
+        .{ .cause = error.InputOutput, .expected = error.Filesystem },
+    }) |case| {
+        var fault: Fault = .{ .cause = case.cause };
+        const io: std.Io = .{ .userdata = &fault, .vtable = &vtable };
+        try t.expectError(case.expected, discover(t.allocator, io, tmp.dir, .{}));
+        try t.expect(fault.closed);
+    }
+
+    var result = try discover(t.allocator, t.io, tmp.dir, .{});
+    defer result.deinit();
+    try t.expectEqualStrings("root", result.get(".").?.name);
+}
