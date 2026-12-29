@@ -5,6 +5,7 @@ zig fmt --check build.zig build.zig.zon src
 zig build test --summary all
 zig build
 zig build run -- test/fixture
+sh test/redirection.sh
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 

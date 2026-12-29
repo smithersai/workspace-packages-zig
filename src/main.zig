@@ -41,7 +41,7 @@ pub fn main(init: std.process.Init) !u8 {
     defer snapshot.deinit();
 
     var buffer: [4096]u8 = undefined;
-    var out = std.Io.File.stdout().writer(init.io, &buffer);
+    var out = std.Io.File.stdout().writerStreaming(init.io, &buffer);
     for (snapshot.members) |member| {
         const dir = if (member.directory.len == 0) "." else member.directory;
         try std.json.Stringify.value(.{ .dir = dir, .name = member.name }, .{}, &out.interface);
