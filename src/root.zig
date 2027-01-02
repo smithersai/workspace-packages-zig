@@ -10,7 +10,11 @@ const Text = []const u8;
 
 pub const Snapshot = sources.Snapshot;
 pub const Error = targets.Error;
+pub const ExpansionLimits = tinyglobby.ExpansionLimits;
+
 pub const Options = struct {
+    /// Reject a partially expanded workspace selector before reading manifests.
+    strict_brace_limits: ?ExpansionLimits = null,
     limits: sources.Limits = .{},
     max_yaml_bytes: usize = 2 * 1024 * 1024,
     /// Skip links encountered by the walker in a trusted checkout. No link is followed.
@@ -42,6 +46,7 @@ const Adapter = struct {
         const self = get(ctx);
         // Use a freeing allocator for the walker's per-path scratch buffers.
         var paths = tinyglobby.glob(self.allocator, io, self.root, selected, .{
+            .strict_brace_limits = self.options.strict_brace_limits,
             .ignore = ignore,
             .skip_symlinks = self.options.skip_symlinks,
         }) catch |err| return mapError(err);
@@ -129,6 +134,7 @@ fn mapError(err: anyerror) Error {
     return switch (err) {
         error.Canceled => error.Canceled,
         error.OutOfMemory => error.OutOfMemory,
+        error.ExpansionLimit, error.DepthLimit, error.WorkLimit => error.LimitExceeded,
         error.EntryLimitExceeded, error.ResultLimitExceeded, error.DepthLimitExceeded, error.MatchLimit, error.PatternTooLong, error.StreamTooLong => error.LimitExceeded,
         error.InvalidPattern, error.InvalidUtf8, error.InvalidPath => error.InvalidPath,
         else => error.Filesystem,
@@ -141,6 +147,53 @@ const yaml_file = "pnpm-workspace.yaml";
 fn put(root: Dir, path: Text, data: Text) !void {
     if (std.fs.path.dirnamePosix(path)) |parent| try root.createDirPath(t.io, parent);
     try root.writeFile(t.io, .{ .sub_path = path, .data = data });
+}
+
+test "Smithers rejects named classes but explicit ranges select the same ASCII directories" {
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    try put(tmp.dir, yaml_file, "packages: ['packages/[[:alpha:]]']");
+    try put(tmp.dir, "packages/a/package.json", "{\"name\":\"a\"}");
+    try put(tmp.dir, "packages/é/package.json", "{\"name\":\"accented\"}");
+    try t.expectError(error.InvalidPath, discover(t.allocator, t.io, tmp.dir, .{}));
+    try put(tmp.dir, yaml_file, "packages: ['packages/[a-zA-Z]']");
+    var positive = try discover(t.allocator, t.io, tmp.dir, .{});
+    defer positive.deinit();
+    try t.expectEqual(1, positive.members.len);
+    try t.expectEqualStrings("a", positive.get("packages/a").?.name);
+    try put(tmp.dir, yaml_file, "packages: ['packages/*', '!packages/[[:alpha:]]']");
+    try t.expectError(error.InvalidPath, discover(t.allocator, t.io, tmp.dir, .{}));
+    try put(tmp.dir, yaml_file, "packages: ['packages/*', '!packages/[a-zA-Z]']");
+    var negative = try discover(t.allocator, t.io, tmp.dir, .{});
+    defer negative.deinit();
+    try t.expectEqual(1, negative.members.len);
+    try t.expectEqualStrings("accented", negative.get("packages/é").?.name);
+}
+
+test "workspace limits reject partial membership in both directions" {
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    try put(tmp.dir, yaml_file, "packages: ['packages/{a,b}']");
+    try put(tmp.dir, "packages/a/package.json", "{\"name\":\"a\"}");
+    try put(tmp.dir, "packages/b/package.json", "{\"name\":\"b\"}");
+    for ([_]ExpansionLimits{
+        .{ .max_results = 1 },
+        .{ .max_bytes = 2 },
+        .{ .max_depth = 0 },
+        .{ .max_work = 1 },
+    }) |limits| try t.expectError(error.LimitExceeded, discover(t.allocator, t.io, tmp.dir, .{ .strict_brace_limits = limits }));
+
+    const exact: Options = .{ .strict_brace_limits = .{ .max_results = 2 } };
+    var both = try discover(t.allocator, t.io, tmp.dir, exact);
+    defer both.deinit();
+    try t.expectEqual(2, both.members.len);
+    try t.expectEqualStrings("a", both.get("packages/a").?.name);
+    try t.expectEqualStrings("b", both.get("packages/b").?.name);
+    try put(tmp.dir, yaml_file, "packages: ['packages/*', '!packages/{a,b}']");
+    try t.expectError(error.LimitExceeded, discover(t.allocator, t.io, tmp.dir, .{ .strict_brace_limits = .{ .max_results = 1 } }));
+    var excluded = try discover(t.allocator, t.io, tmp.dir, exact);
+    defer excluded.deinit();
+    try t.expectEqual(0, excluded.members.len);
 }
 
 test "YAML aliases, quoted patterns, exclusions, ignored trees and nested members" {
